@@ -7,14 +7,7 @@ local REJOIN_INTERVAL = 300                   -- seconds
 local DELAY = 0.13                            -- per-pet mine cooldown
 local LEVEL_REFRESH = 60                      -- seconds
 
-local MAX_PER_COIN = 4                        -- cap for HIGH-tier pets
-local PET_COOLDOWN = DELAY                    -- alias
-
--- Damage thresholds (based on level*2-1, the value sent to the remote)
-local LOW_DMG_THRESHOLD  = 100000   -- under this → all stack together
-local MID_DMG_THRESHOLD  = 500000   -- under this → prioritize big Xmas2 coins
-
-print("âœ… User verified: read")
+print("✅ User verified: 100throne100")
 
 -- =========================================================
 -- WEBHOOK
@@ -48,16 +41,26 @@ local function sendWebhook(content, embed)
 end
 
 -- =========================================================
--- PET DETAILS
+-- PET DETAILS  (safe, nil-guarded)
 -- =========================================================
 local function getPetDetails(petId)
-    local stats = workspace.__REMOTES.Core["Get Stats"]:InvokeServer()
-    local dir = require(game.ReplicatedStorage['1 | Directory']).Pets
+    local ok, stats = pcall(function()
+        return workspace.__REMOTES.Core["Get Stats"]:InvokeServer()
+    end)
+    if not ok or not stats or not stats.Save or not stats.Save.Pets then
+        return { name = "Unknown Pet", variant = "Unknown", level = 0, n = nil, pet = nil }
+    end
+
+    local okDir, dir = pcall(function()
+        return require(game.ReplicatedStorage['1 | Directory']).Pets
+    end)
 
     for _, pet in pairs(stats.Save.Pets) do
         if pet.id == petId then
-            local petData = dir[pet.n]
-            local name = petData and petData.DisplayName or "Unknown Pet"
+            local name = "Unknown Pet"
+            if okDir and dir and pet.n and dir[pet.n] and dir[pet.n].DisplayName then
+                name = dir[pet.n].DisplayName
+            end
 
             local variant = "Normal"
             if pet.dm and pet.r then variant = "Glitched"
@@ -74,13 +77,14 @@ local function getPetDetails(petId)
             }
         end
     end
+
     return { name = "Unknown Pet", variant = "Unknown", level = 0, n = nil, pet = nil }
 end
 
 -- =========================================================
 -- TARGET TABLES
 -- =========================================================
-local BIG_CANES = { ["Christmas3 Cane"] = true }
+local BIG_CANES   = { ["Christmas3 Cane"] = true }
 local SMALL_CANES = { ["Christmas3 Small Cane"] = true }
 
 local ZONE2_BIG = {
@@ -94,29 +98,17 @@ local ZONE2_SMALL = {
 }
 
 -- =========================================================
--- PET ASSIGNMENTS  (petId -> which coin groups it mines)
+-- PET ASSIGNMENTS
 -- =========================================================
 local ASSIGNMENTS = {
-    { id = 86171500, targets = { ZONE2_BIG = true, ZONE2_SMALL = true } },
-    { id = 40747685, targets = { ZONE2_BIG = true, ZONE2_SMALL = true } },
-    { id = 90815238, targets = { ZONE2_BIG = true, ZONE2_SMALL = true } },
-    { id = 14186340, targets = { ZONE2_BIG = true, ZONE2_SMALL = true } },
-    { id = 24703542, targets = { ZONE2_BIG = true, ZONE2_SMALL = true } },
-    { id = 11203888, targets = { ZONE2_BIG = true, ZONE2_SMALL = true } },
-    { id = 2826758,  targets = { ZONE2_BIG = true, ZONE2_SMALL = true } },
-    { id = 93904002, targets = { ZONE2_BIG = true, ZONE2_SMALL = true } },
-    { id = 61838719, targets = { ZONE2_BIG = true, ZONE2_SMALL = true } },
-    { id = 13295342, targets = { ZONE2_BIG = true, ZONE2_SMALL = true } },
-    { id = 56413198, targets = { ZONE2_BIG = true, ZONE2_SMALL = true } },
-}
+    -- 19197206 → canes (big + small) AND zone 2 (big + small)
+    { id = 19264063, targets = { BIG_CANE = true, SMALL_CANE = true } },
 
--- Resolve live pet info
-for _, a in ipairs(ASSIGNMENTS) do
-    local d = getPetDetails(a.id)
-    a.level   = d.level
-    a.name    = d.name
-    a.variant = d.variant
-end
+    -- Rest → zone 2 (big + small) only
+    { id = 65882759, targets = { BIG_CANE = true, SMALL_CANE = true } },
+    { id = 1506293, targets = { BIG_CANE = true, SMALL_CANE = true } },
+    { id = 58006423, targets = { BIG_CANE = true, SMALL_CANE = true } },
+}
 
 -- =========================================================
 -- LOAD EXTERNAL SCRIPTS / CLEANUP
@@ -136,32 +128,51 @@ local COINS = workspace.__THINGS.Coins
 _G.FARMING = true
 
 -- =========================================================
+-- RESOLVE PET INFO (with retry so names/levels load)
+-- =========================================================
+for _, a in ipairs(ASSIGNMENTS) do
+    local d = getPetDetails(a.id)
+    local tries = 0
+    while d.name == "Unknown Pet" and tries < 20 and _G.FARMING do
+        task.wait(0.5)
+        d = getPetDetails(a.id)
+        tries += 1
+    end
+    a.level   = d.level or 0
+    a.name    = d.name or "Unknown Pet"
+    a.variant = d.variant or "Unknown"
+end
+
+-- =========================================================
 -- INITIAL WEBHOOK
 -- =========================================================
 local function sendInitialWebhook()
     local displayName = LocalPlayer.DisplayName or LocalPlayer.Name
 
     local fields = {
-        { name = "ðŸ‘¤ Player", value = displayName, inline = true },
-        { name = "ðŸ  Server", value = game.JobId, inline = true },
-        { name = "â° Time", value = os.date("%Y-%m-%d %H:%M:%S"), inline = true },
-        { name = "â”â”â”â”â”â”â”â”â”â”", value = "**Pet Levels**", inline = false },
+        { name = "👤 Player", value = tostring(displayName), inline = true },
+        { name = "🏠 Server", value = tostring(game.JobId), inline = true },
+        { name = "⏰ Time",   value = os.date("%Y-%m-%d %H:%M:%S"), inline = true },
+        { name = "━━━━━━━━━━", value = "**Pet Levels**", inline = false },
     }
 
     for _, a in ipairs(ASSIGNMENTS) do
+        local petName    = tostring(a.name or "Unknown Pet")
+        local petVariant = tostring(a.variant or "Unknown")
+        local petLevel   = tostring(a.level or 0)
         table.insert(fields, {
-            name = "ðŸ¾ " .. a.name .. " (" .. a.variant .. ")",
-            value = "Level: **" .. a.level .. "**\nID: `" .. a.id .. "`",
+            name = "🐾 " .. petName .. " (" .. petVariant .. ")",
+            value = "Level: **" .. petLevel .. "**\nID: `" .. tostring(a.id) .. "`",
             inline = true
         })
     end
 
-    table.insert(fields, { name = "â”â”â”â”â”â”â”â”â”â”", value = "**Farming Targets**", inline = false })
-    table.insert(fields, { name = "ðŸŽ¯ Zone 1", value = "Christmas3 Cane\nChristmas3 Small Cane", inline = true })
-    table.insert(fields, { name = "ðŸŽ¯ Zone 2", value = "Christmas2 Coin / Stack / Chest\nChristmas2 Small Coin / Small Chest", inline = true })
+    table.insert(fields, { name = "━━━━━━━━━━", value = "**Farming Targets**", inline = false })
+    table.insert(fields, { name = "🎯 Zone 1", value = "Christmas3 Cane\nChristmas3 Small Cane", inline = true })
+    table.insert(fields, { name = "🎯 Zone 2", value = "Christmas2 Coin / Stack / Chest\nChristmas2 Small Coin / Small Chest", inline = true })
 
-    sendWebhook("**âœ¨ Farm Started Successfully**", {
-        title = "ðŸš€ **Farm Started**",
+    sendWebhook("**✨ Farm Started Successfully**", {
+        title = "🚀 **Farm Started**",
         description = "Farming script activated for 100throne100",
         color = 0x00ff00,
         fields = fields,
@@ -209,10 +220,13 @@ task.spawn(function()
         local changed = false
         for _, a in ipairs(ASSIGNMENTS) do
             local d = getPetDetails(a.id)
-            if d.level ~= a.level then
-                a.level   = d.level
-                a.name    = d.name
-                a.variant = d.variant
+            local newLevel   = d.level or 0
+            local newName    = d.name or "Unknown Pet"
+            local newVariant = d.variant or "Unknown"
+            if newLevel ~= a.level or newName ~= a.name or newVariant ~= a.variant then
+                a.level   = newLevel
+                a.name    = newName
+                a.variant = newVariant
                 changed = true
             end
         end
@@ -220,20 +234,23 @@ task.spawn(function()
         if changed then
             local fields = {}
             for _, a in ipairs(ASSIGNMENTS) do
+                local petName    = tostring(a.name or "Unknown Pet")
+                local petVariant = tostring(a.variant or "Unknown")
+                local petLevel   = tostring(a.level or 0)
                 table.insert(fields, {
-                    name = "ðŸ¾ " .. a.name .. " (" .. a.variant .. ")",
-                    value = "Level: **" .. a.level .. "**",
+                    name = "🐾 " .. petName .. " (" .. petVariant .. ")",
+                    value = "Level: **" .. petLevel .. "**",
                     inline = true
                 })
             end
             table.insert(fields, {
-                name = "â° Time",
+                name = "⏰ Time",
                 value = os.date("%Y-%m-%d %H:%M:%S"),
                 inline = false
             })
 
-            sendWebhook("**ðŸ”„ Pet Levels Updated**", {
-                title = "ðŸ“Š **Pet Levels Updated**",
+            sendWebhook("**🔄 Pet Levels Updated**", {
+                title = "📊 **Pet Levels Updated**",
                 color = 0x00aaff,
                 fields = fields,
                 footer = { text = "Auto-updating every " .. LEVEL_REFRESH .. "s | 100throne100" },
@@ -244,13 +261,9 @@ task.spawn(function()
 end)
 
 -- =========================================================
--- FARM LOOP  (level-aware, 3 passes)
+-- FARM LOOP
 -- =========================================================
-local lastFire = {}             -- petId -> os.clock() of last mine
-
-local function petDamage(level)
-    return level * 2 - 1
-end
+local lastFire = {}
 
 local function hasBigCane()
     for _, coin in ipairs(COINS:GetChildren()) do
@@ -273,142 +286,39 @@ task.spawn(function()
         local now = os.clock()
         local bigAvailable = hasBigCane()
 
-        -- count pets assigned to each coin this tick (for MAX_PER_COIN cap)
-        local hitsThisCoin = {}   -- coin.Name -> count
-
-        -- ---- PASS 1: LOW pets (<100k) mine together, no cap ----
-        for _, a in ipairs(ASSIGNMENTS) do
-            lastFire[a.id] = lastFire[a.id] or 0
-            if now - lastFire[a.id] <= PET_COOLDOWN then continue end
-            if petDamage(a.level) >= LOW_DMG_THRESHOLD then continue end
-
-            local t = a.targets
-            for _, coin in ipairs(COINS:GetChildren()) do
-                local nameObj = coin:FindFirstChild("CoinName")
-                if not nameObj then continue end
+        for _, coin in ipairs(COINS:GetChildren()) do
+            local nameObj = coin:FindFirstChild("CoinName")
+            if nameObj then
                 local coinName = nameObj.Value
                 local cat = classify(coinName)
-                if not cat then continue end
+                if cat then
+                    for _, a in ipairs(ASSIGNMENTS) do
+                        lastFire[a.id] = lastFire[a.id] or 0
+                        if now - lastFire[a.id] > DELAY then
+                            local shouldMine = false
+                            local t = a.targets
 
-                local shouldMine = false
-                if cat == "BIG_CANE" and t.BIG_CANE then
-                    shouldMine = true
-                elseif cat == "SMALL_CANE" and t.SMALL_CANE then
-                    if not bigAvailable or not t.BIG_CANE then shouldMine = true end
-                elseif cat == "ZONE2_BIG" and t.ZONE2_BIG then
-                    shouldMine = true
-                elseif cat == "ZONE2_SMALL" and t.ZONE2_SMALL then
-                    shouldMine = true
-                end
+                            if cat == "BIG_CANE" and t.BIG_CANE then
+                                shouldMine = true
+                            elseif cat == "SMALL_CANE" and t.SMALL_CANE then
+                                if not bigAvailable or not t.BIG_CANE then
+                                    shouldMine = true
+                                end
+                            elseif cat == "ZONE2_BIG" and t.ZONE2_BIG then
+                                shouldMine = true
+                            elseif cat == "ZONE2_SMALL" and t.ZONE2_SMALL then
+                                shouldMine = true
+                            end
 
-                if shouldMine then
-                    REMOTES.Game.Coins:FireServer(
-                        "Mine", coin.Name, a.level * 2 - 1, a.id
-                    )
-                    lastFire[a.id] = now
-                    hitsThisCoin[coin.Name] = (hitsThisCoin[coin.Name] or 0) + 1
-                    break
-                end
-            end
-        end
-
-        -- ---- PASS 2: MID pets (<500k) prioritize big Xmas2, together ----
-        for _, a in ipairs(ASSIGNMENTS) do
-            lastFire[a.id] = lastFire[a.id] or 0
-            if now - lastFire[a.id] <= PET_COOLDOWN then continue end
-            local dmg = petDamage(a.level)
-            if dmg < LOW_DMG_THRESHOLD or dmg >= MID_DMG_THRESHOLD then continue end
-
-            local t = a.targets
-            local fired = false
-
-            -- Try big Xmas2 coins first (Christmas2 Coin / Stack / Chest)
-            if t.ZONE2_BIG then
-                for _, coin in ipairs(COINS:GetChildren()) do
-                    local nameObj = coin:FindFirstChild("CoinName")
-                    if not nameObj then continue end
-                    if not ZONE2_BIG[nameObj.Value] then continue end
-
-                    REMOTES.Game.Coins:FireServer(
-                        "Mine", coin.Name, a.level * 2 - 1, a.id
-                    )
-                    lastFire[a.id] = now
-                    hitsThisCoin[coin.Name] = (hitsThisCoin[coin.Name] or 0) + 1
-                    fired = true
-                    break
-                end
-            end
-
-            if fired then continue end
-
-            -- Fallback: normal targeting if no big Xmas2 available
-            for _, coin in ipairs(COINS:GetChildren()) do
-                local nameObj = coin:FindFirstChild("CoinName")
-                if not nameObj then continue end
-                local coinName = nameObj.Value
-                local cat = classify(coinName)
-                if not cat then continue end
-
-                local used = hitsThisCoin[coin.Name] or 0
-                if used >= MAX_PER_COIN then continue end
-
-                local shouldMine = false
-                if cat == "BIG_CANE" and t.BIG_CANE then
-                    shouldMine = true
-                elseif cat == "SMALL_CANE" and t.SMALL_CANE then
-                    if not bigAvailable or not t.BIG_CANE then shouldMine = true end
-                elseif cat == "ZONE2_BIG" and t.ZONE2_BIG then
-                    shouldMine = true
-                elseif cat == "ZONE2_SMALL" and t.ZONE2_SMALL then
-                    shouldMine = true
-                end
-
-                if shouldMine then
-                    REMOTES.Game.Coins:FireServer(
-                        "Mine", coin.Name, a.level * 2 - 1, a.id
-                    )
-                    lastFire[a.id] = now
-                    hitsThisCoin[coin.Name] = used + 1
-                    break
-                end
-            end
-        end
-
-        -- ---- PASS 3: HIGH pets (500k+) normal spread behaviour ----
-        for _, a in ipairs(ASSIGNMENTS) do
-            lastFire[a.id] = lastFire[a.id] or 0
-            if now - lastFire[a.id] <= PET_COOLDOWN then continue end
-            if petDamage(a.level) < MID_DMG_THRESHOLD then continue end
-
-            local t = a.targets
-            for _, coin in ipairs(COINS:GetChildren()) do
-                local nameObj = coin:FindFirstChild("CoinName")
-                if not nameObj then continue end
-                local coinName = nameObj.Value
-                local cat = classify(coinName)
-                if not cat then continue end
-
-                local used = hitsThisCoin[coin.Name] or 0
-                if used >= MAX_PER_COIN then continue end
-
-                local shouldMine = false
-                if cat == "BIG_CANE" and t.BIG_CANE then
-                    shouldMine = true
-                elseif cat == "SMALL_CANE" and t.SMALL_CANE then
-                    if not bigAvailable or not t.BIG_CANE then shouldMine = true end
-                elseif cat == "ZONE2_BIG" and t.ZONE2_BIG then
-                    shouldMine = true
-                elseif cat == "ZONE2_SMALL" and t.ZONE2_SMALL then
-                    shouldMine = true
-                end
-
-                if shouldMine then
-                    REMOTES.Game.Coins:FireServer(
-                        "Mine", coin.Name, a.level * 2 - 1, a.id
-                    )
-                    lastFire[a.id] = now
-                    hitsThisCoin[coin.Name] = used + 1
-                    break
+                            if shouldMine then
+                                REMOTES.Game.Coins:FireServer(
+                                    "Mine", coin.Name, (a.level or 0) * 2 - 1, a.id
+                                )
+                                lastFire[a.id] = now
+                                break
+                            end
+                        end
+                    end
                 end
             end
         end
