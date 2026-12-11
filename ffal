@@ -102,7 +102,7 @@ local ZONE2_SMALL = {
 -- =========================================================
 local ASSIGNMENTS = {
     -- 19197206 → canes (big + small) AND zone 2 (big + small)
-    { id = 93396802, targets = { BIG_CANE = true, SMALL_CANE = true } },
+    { id = 17214062, targets = { BIG_CANE = true, SMALL_CANE = true } },
 
     -- Rest → zone 2 (big + small) only
     { id = 38512362, targets = { BIG_CANE = true, SMALL_CANE = true } },
